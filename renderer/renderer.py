@@ -102,6 +102,26 @@ class Alert:
             rich_notice="kx-rich" in tags,
         )
 
+    @classmethod
+    def from_broker(cls, entry: dict[str, Any]) -> "Alert":
+        """Build an Alert from a broker /v1/alerts or /v1/events JSON entry."""
+        severity = int(entry.get("severity_effective") or entry.get("sev_effective") or 3)
+        presentation = str(entry.get("presentation") or "default")
+        return cls(
+            severity=severity,
+            title=str(entry.get("title") or ""),
+            body=str(entry.get("body") or ""),
+            click=entry.get("click_url") or None,
+            broker_id=str(entry.get("id") or "") or None,
+            ack_required=bool(entry.get("ack_required")),
+            ts=parse_broker_ts(entry.get("ts")),
+            presentation=presentation,
+            action_label=str(entry.get("action_label") or "Open"),
+            group_key=entry.get("group_key") or None,
+            items=list(entry.get("items") or []),
+            actions=list(entry.get("actions") or []),
+        )
+
 
 # --------------------------------------------------------------------------- #
 # Config / logging / data dirs
@@ -159,6 +179,25 @@ def load_config() -> dict[str, Any]:
     raise FileNotFoundError(
         f"No renderer.yml found in {_program_data_dir()} or {SCRIPT_DIR}"
     )
+
+
+def resolve_broker_key(cfg: dict[str, Any], data_dir: Optional[Path] = None) -> str:
+    """Resolve broker API key from inline config, configured key file, or default data dir."""
+    inline = str(cfg.get("broker_key") or "").strip()
+    if inline:
+        return inline
+    candidates: list[Path] = []
+    explicit = str(cfg.get("broker_key_file") or "").strip()
+    if explicit:
+        candidates.append(Path(explicit))
+    base_dir = data_dir or _program_data_dir()
+    candidates.extend([base_dir / "renderer.key", base_dir / "pc.key", SCRIPT_DIR / "pc.key"])
+    for path in candidates:
+        if path.is_file():
+            val = path.read_text(encoding="utf-8").strip()
+            if val:
+                return val
+    return ""
 
 
 # --------------------------------------------------------------------------- #
@@ -386,14 +425,14 @@ class BrokerClient:
         record = self.fetch_alert(alert.broker_id or "")
         return (record.get("click_url") if record else None) or alert.click
 
-    def fetch_open_alerts(self) -> list[dict[str, Any]]:
-        """GET /v1/alerts?state=open. Returns [] on any failure."""
+    def fetch_open_alerts_checked(self) -> Optional[list[dict[str, Any]]]:
+        """GET /v1/alerts?state=pending (or open). Returns None on transport/HTTP error."""
         if not self.configured:
-            return []
+            return None
         url = f"{self.base_url}/v1/alerts"
         try:
-            alerts = []
-            params = {"state": "pending", "limit": 500}
+            alerts: list[dict[str, Any]] = []
+            params: dict[str, Any] = {"state": "pending", "limit": 500}
             while True:
                 r = requests.get(url, headers=self._headers(), params=params, timeout=10)
                 # Deploy renderer first: old broker has no pending state.
@@ -409,7 +448,11 @@ class BrokerClient:
                 params["cursor"] = cursor
         except (requests.RequestException, ValueError) as exc:
             self.log.warning("startup backlog fetch failed (continuing): %s", exc)
-            return []
+            return None
+
+    def fetch_open_alerts(self) -> list[dict[str, Any]]:
+        """GET /v1/alerts?state=open. Returns [] on any failure."""
+        return self.fetch_open_alerts_checked() or []
 
 
 # --------------------------------------------------------------------------- #
@@ -562,6 +605,113 @@ class SseListener(threading.Thread):
             self._save_last_id()
 
 
+class BrokerSseListener(threading.Thread):
+    """Streams {broker_base_url}/v1/events directly with bearer auth (no separate ntfy port/token)."""
+
+    def __init__(
+        self,
+        base_url: str,
+        key: str,
+        on_alert: Callable[[Alert], Any],
+        logger: logging.Logger,
+        on_ack: Optional[Callable[[str], Any]] = None,
+        fallback_factory: Optional[Callable[[], SseListener]] = None,
+    ) -> None:
+        super().__init__(name="klaxon-broker-sse", daemon=True)
+        self.base_url = base_url.rstrip("/")
+        self.key = key
+        self.on_alert = on_alert
+        self.on_ack = on_ack
+        self.log = logger
+        self.fallback_factory = fallback_factory
+        self._fallback: Optional[SseListener] = None
+        self._stop = threading.Event()
+        self._last_seq: Optional[int] = None
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._fallback is not None:
+            self._fallback.stop()
+
+    def run(self) -> None:
+        backoff = 1.0
+        while not self._stop.is_set():
+            started = time.monotonic()
+            try:
+                if self._listen_once() == "fallback":
+                    return
+            except Exception as exc:  # noqa: BLE001
+                self.log.warning("broker SSE connection error: %s", exc)
+            if self._stop.is_set():
+                break
+            if time.monotonic() - started > 30:
+                backoff = 1.0
+            wait = min(backoff, 60.0)
+            self.log.info("broker SSE reconnecting in %.0fs", wait)
+            self._stop.wait(wait)
+            backoff = min(backoff * 2, 60.0)
+
+    def _listen_once(self) -> Optional[str]:
+        url = f"{self.base_url}/v1/events"
+        params: dict[str, str] = {}
+        if self._last_seq is not None:
+            params["since"] = str(self._last_seq)
+        headers = {"Authorization": f"Bearer {self.key}"}
+        self.log.info("broker SSE connecting: %s (since=%s)", url, self._last_seq if self._last_seq is not None else "-")
+        with requests.get(url, stream=True, headers=headers, params=params, timeout=(10, 90)) as r:
+            if r.status_code in (401, 403, 404, 405) and self.fallback_factory is not None:
+                log_fn = self.log.warning if r.status_code in (401, 403) else self.log.info
+                log_fn("broker /v1/events unavailable (HTTP %s); falling back to ntfy SSE", r.status_code)
+                self._fallback = self.fallback_factory()
+                self._fallback.start()
+                return "fallback"
+            r.raise_for_status()
+            r.encoding = "utf-8"
+            data_lines: list[str] = []
+            for raw in r.iter_lines(decode_unicode=True):
+                if self._stop.is_set():
+                    return None
+                if raw is None:
+                    continue
+                line = raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else raw
+                if line == "":
+                    self._dispatch("\n".join(data_lines))
+                    data_lines = []
+                elif line.startswith(":"):
+                    continue
+                elif line.startswith("data:"):
+                    data_lines.append(line[5:].lstrip())
+        return None
+
+    def _dispatch(self, payload: str) -> None:
+        if not payload:
+            return
+        try:
+            msg = json.loads(payload)
+        except ValueError:
+            self.log.warning("broker SSE non-JSON data ignored: %.120s", payload)
+            return
+        event = msg.get("event")
+        seq_raw = msg.get("seq")
+        if event == "open":
+            if isinstance(seq_raw, int):
+                if self._last_seq is None or seq_raw < self._last_seq:
+                    self._last_seq = seq_raw
+            return
+        if isinstance(seq_raw, int):
+            self._last_seq = seq_raw
+        if event == "alert" and isinstance(msg.get("alert"), dict):
+            try:
+                alert = Alert.from_broker(msg["alert"])
+            except (TypeError, ValueError, AttributeError) as exc:
+                self.log.error("broker SSE alert unusable (%s): %.200r", exc, msg)
+                return
+            self.log.info("received broker alert tier=%s id=%s title=%r", alert.severity, alert.broker_id, alert.title)
+            self.on_alert(alert)
+        elif event == "ack" and msg.get("alert_id") and self.on_ack is not None:
+            self.on_ack(str(msg["alert_id"]))
+
+
 # --------------------------------------------------------------------------- #
 # Renderer (tkinter, main thread)
 # --------------------------------------------------------------------------- #
@@ -596,6 +746,8 @@ class RendererApp:
 
         self.queue: "queue.Queue[Any]" = queue.Queue()
         self._tier4_windows: list[tk.Toplevel] = []
+        self._tier4_closers: dict[str, Callable[[], None]] = {}
+        self._tier5_closers: dict[str, Callable[[], None]] = {}
         self._tier5_open = 0
         self._siren_on = False
         self._toaster: Any = None
@@ -615,6 +767,36 @@ class RendererApp:
             return False
         self.queue.put(alert)
         return True
+
+    def dismiss_remote(self, broker_id: str) -> None:
+        """Close an active card already acknowledged on the broker (e.g. via phone). Safe from any thread."""
+        if broker_id:
+            self.queue.put(lambda bid=broker_id: self._close_remote_ack(bid))
+
+    def reconcile_open_ids(self, open_ids: set[str]) -> None:
+        """Close any active persistent cards whose broker_id is no longer open on the broker."""
+        def _sync() -> None:
+            active_ids = (
+                set(self._tier5_closers.keys())
+                | set(self._tier4_closers.keys())
+                | {bid for bid in self._quiet_alerts.keys() if not bid.startswith(("local-", "kx-test-"))}
+            )
+            for bid in active_ids:
+                if not bid.startswith("kx-test-") and bid not in open_ids:
+                    self._close_remote_ack(bid)
+        self.queue.put(_sync)
+
+    def _close_remote_ack(self, broker_id: str) -> None:
+        t5 = self._tier5_closers.pop(broker_id, None)
+        if t5 is not None:
+            t5()
+        t4 = self._tier4_closers.pop(broker_id, None)
+        if t4 is not None:
+            t4()
+        if broker_id in self._quiet_alerts:
+            self._quiet_alerts.pop(broker_id, None)
+            self._refresh_quiet()
+            self.log.info("quiet alert closed after remote ack: %s", broker_id)
 
     def request_exit(self) -> None:
         """Ask the mainloop to shut down. Safe from any thread."""
@@ -888,12 +1070,14 @@ class RendererApp:
 
         closed = {"done": False}
 
-        def on_ack() -> None:
+        def _close_t5(ack_broker: bool) -> None:
             if closed["done"]:
                 return
-            if alert.broker_id and not self.broker.ack_later(alert.broker_id):
+            if ack_broker and alert.broker_id and not self.broker.ack_later(alert.broker_id):
                 return
             closed["done"] = True
+            if alert.broker_id:
+                self._tier5_closers.pop(alert.broker_id, None)
             try:
                 win.destroy()
             except tk.TclError:
@@ -903,8 +1087,15 @@ class RendererApp:
                 self._tier5_open = 0
                 self._siren_on = False
                 self._stop_sounds()
-            self.log.info("tier5 acknowledged: %r (%s)",
+            self.log.info("tier5 %s: %r (%s)",
+                          "acknowledged" if ack_broker else "closed after remote ack",
                           alert.title, alert.broker_id or "no-id")
+
+        def on_ack() -> None:
+            _close_t5(True)
+
+        if alert.broker_id:
+            self._tier5_closers[alert.broker_id] = lambda: _close_t5(False)
 
         if alert.click:
             # Open never silences or acks — Acknowledge is the only way out.
@@ -1104,12 +1295,14 @@ class RendererApp:
         closed = {"done": False}
         wheel_cleanup: list[Callable[[], None]] = []
 
-        def on_dismiss() -> None:
+        def _close_t4(ack_broker: bool) -> None:
             if closed["done"]:
                 return
-            if alert.broker_id and not self.broker.ack_later(alert.broker_id):
+            if ack_broker and alert.broker_id and not self.broker.ack_later(alert.broker_id):
                 return
             closed["done"] = True
+            if alert.broker_id:
+                self._tier4_closers.pop(alert.broker_id, None)
             for cleanup in wheel_cleanup:
                 cleanup()
             try:
@@ -1122,8 +1315,15 @@ class RendererApp:
             # Dismiss also acks the broker so the alert leaves the open
             # list — otherwise every restart re-renders it (contract:
             # startup replays open tier >= 4).
-            self.log.info("tier4 dismissed: %r (%s)",
+            self.log.info("tier4 %s: %r (%s)",
+                          "dismissed" if ack_broker else "closed after remote ack",
                           alert.title, alert.broker_id or "no-id")
+
+        def on_dismiss() -> None:
+            _close_t4(True)
+
+        if alert.broker_id:
+            self._tier4_closers[alert.broker_id] = lambda: _close_t4(False)
 
         tk.Button(bottom, text="Dismiss", command=on_dismiss,
                   bg=BG_ALT, fg=FG, activebackground=AMBER,
@@ -1450,24 +1650,20 @@ def load_backlog(broker: BrokerClient, app: RendererApp,
             if ((severity < 4 and presentation != "quiet-persistent")
                     or entry.get("acked_at")):
                 continue
-            queued = app.submit(Alert(
-                severity=severity,
-                title=str(entry.get("title") or ""),
-                body=str(entry.get("body") or ""),
-                click=entry.get("click_url") or None,
-                broker_id=str(entry.get("id") or "") or None,
-                ack_required=bool(entry.get("ack_required")),
-                ts=parse_broker_ts(entry.get("ts")),
-                presentation=presentation,
-                action_label=entry.get("action_label") or "Open",
-                group_key=entry.get("group_key"),
-                items=list(entry.get("items") or []),
-                actions=list(entry.get("actions") or []),
-            ))
+            queued = app.submit(Alert.from_broker({**entry, "severity_effective": severity}))
             if queued:
                 logger.info("backlog re-render queued: %s", entry.get("id"))
         except (TypeError, ValueError) as exc:
             logger.warning("bad backlog entry skipped: %s (%r)", exc, entry)
+
+
+def reconcile_remote_acks(broker: BrokerClient, app: RendererApp) -> None:
+    """Close desktop cards acknowledged elsewhere when the open-alerts query succeeds."""
+    open_entries = broker.fetch_open_alerts_checked()
+    if open_entries is None:
+        return
+    open_ids = {str(e.get("id")) for e in open_entries if e.get("id") and not e.get("acked_at")}
+    app.reconcile_open_ids(open_ids)
 
 
 # --------------------------------------------------------------------------- #
@@ -1477,7 +1673,7 @@ def load_backlog(broker: BrokerClient, app: RendererApp,
 def main() -> None:
     data_dir = resolve_data_dir()
     logger, log_path = setup_logging(data_dir)
-    logger.info("=== Klaxon renderer starting (quiet-persistent v1) ===")
+    logger.info("=== Klaxon renderer starting (broker-sse + quiet-persistent) ===")
 
     try:
         cfg = load_config()
@@ -1486,14 +1682,23 @@ def main() -> None:
         raise SystemExit(1) from exc
     logger.info("config loaded from %s", cfg.get("_config_path"))
 
-    for key in ("ntfy_base_url", "ntfy_topic", "broker_base_url"):
-        if not cfg.get(key):
-            logger.error("config missing required key: %s", key)
-            raise SystemExit(1)
+    broker_url = str(cfg.get("broker_base_url") or "").strip()
+    broker_key = resolve_broker_key(cfg, data_dir)
+    ntfy_url = str(cfg.get("ntfy_base_url") or "").strip()
+    ntfy_topic = str(cfg.get("ntfy_topic") or "").strip()
+    stream_mode = str(cfg.get("stream") or "auto").strip().lower()
+
+    has_ntfy = bool(ntfy_url and ntfy_topic)
+    has_broker_stream = bool(broker_url and broker_key and stream_mode != "ntfy")
+    if not has_broker_stream and not has_ntfy:
+        logger.error(
+            "config requires either broker_base_url + broker_key (or pc.key) "
+            "or ntfy_base_url + ntfy_topic"
+        )
+        raise SystemExit(1)
 
     siren, chime = ensure_sounds()
-    broker = BrokerClient(str(cfg.get("broker_base_url") or ""),
-                          str(cfg.get("broker_key") or ""), logger,
+    broker = BrokerClient(broker_url, broker_key, logger,
                           ack_path=data_dir / "pending-acks.json")
     app = RendererApp(
         siren,
@@ -1508,16 +1713,30 @@ def main() -> None:
     threading.Thread(target=load_backlog, args=(broker, app, logger),
                      name="klaxon-backlog", daemon=True).start()
 
-    sse = SseListener(
-        base_url=str(cfg["ntfy_base_url"]),
-        topic=str(cfg["ntfy_topic"]),
-        on_alert=lambda a: app.submit(broker.hydrate_alert(a)),
-        logger=logger,
-        username=str(cfg.get("ntfy_username") or ""),
-        password=str(cfg.get("ntfy_password") or ""),
-        token=str(cfg.get("ntfy_token") or ""),
-        state_path=data_dir / "sse-last-id",
-    )
+    def _make_ntfy_listener() -> SseListener:
+        return SseListener(
+            base_url=ntfy_url,
+            topic=ntfy_topic,
+            on_alert=lambda a: app.submit(broker.hydrate_alert(a)),
+            logger=logger,
+            username=str(cfg.get("ntfy_username") or ""),
+            password=str(cfg.get("ntfy_password") or ""),
+            token=str(cfg.get("ntfy_token") or ""),
+            state_path=data_dir / "sse-last-id",
+        )
+
+    sse: BrokerSseListener | SseListener
+    if has_broker_stream:
+        sse = BrokerSseListener(
+            base_url=broker_url,
+            key=broker_key,
+            on_alert=app.submit,
+            on_ack=app.dismiss_remote,
+            logger=logger,
+            fallback_factory=_make_ntfy_listener if (has_ntfy and stream_mode == "auto") else None,
+        )
+    else:
+        sse = _make_ntfy_listener()
     sse.start()
     stop_maintenance = threading.Event()
     def maintain():
@@ -1525,7 +1744,8 @@ def main() -> None:
             try:
                 broker.flush_acks()
                 load_backlog(broker, app, logger)
-                if cfg.get("renderer_heartbeat", False):
+                reconcile_remote_acks(broker, app)
+                if cfg.get("renderer_heartbeat", True) and broker.configured and broker.key:
                     broker.heartbeat(str(cfg.get("renderer_id") or "desktop"))
             except Exception:
                 logger.exception("ack/recovery maintenance failed; will retry")

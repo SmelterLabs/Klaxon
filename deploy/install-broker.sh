@@ -572,7 +572,7 @@ if [ ! -f "$CONFIG_DIR/keys.yml" ]; then
     umask 077
     run_priv tee "$CONFIG_DIR/keys.yml" >/dev/null <<EOF
 keys:
-  - {key: "$K_WS", source: "workstation", max_tier: 5, roles: ["publisher"]}
+  - {key: "$K_WS", source: "workstation", max_tier: 5, roles: ["publisher", "renderer"]}
   - {key: "$K_SV", source: "server",      max_tier: 5, roles: ["publisher"]}
   - {key: "$K_RN", source: "renderer",    max_tier: 1, roles: ["renderer"]}
 EOF
@@ -581,24 +581,36 @@ fi
 
 echo "=== ntfy token for broker (create-if-absent, retry when empty) ==="
 if [ "$SKIP_NTFY" != "1" ]; then
-  EXISTING_TOKEN=""
-  if [ -f "$CONFIG_DIR/ntfy-token" ]; then
-    EXISTING_TOKEN="$(tr -d '[:space:]' < "$CONFIG_DIR/ntfy-token" || true)"
-  fi
-  if [ -z "$EXISTING_TOKEN" ]; then
-    TOKEN_VAL="$(ntfy token add --label klaxon-broker "$NTFY_USER" 2>/dev/null | grep -o 'tk_[A-Za-z0-9_]*' || true)"
-    if [ -n "$TOKEN_VAL" ]; then
-      (
-        umask 077
-        printf '%s\n' "$TOKEN_VAL" | run_priv tee "$CONFIG_DIR/ntfy-token" >/dev/null
-      )
-    else
-      echo "ERROR: ntfy token creation failed (empty token); refusing to write an empty token file" >&2
-      echo "ERROR: fix the ntfy CLI/user and re-run this installer; the broker was NOT restarted with a new token" >&2
-      exit 1
+  NEEDS_LOCAL_NTFY_TOKEN=1
+  if [ -f "$CONFIG_DIR/broker.yml" ]; then
+    if run_priv grep -Eq '^[[:space:]]*ntfy_enabled:[[:space:]]*false' "$CONFIG_DIR/broker.yml" 2>/dev/null; then
+      NEEDS_LOCAL_NTFY_TOKEN=0
+    elif ! run_priv grep -Eq '^[[:space:]]*ntfy_token_file:' "$CONFIG_DIR/broker.yml" 2>/dev/null; then
+      NEEDS_LOCAL_NTFY_TOKEN=0
     fi
   fi
-  echo "ntfy token bytes: $(run_priv wc -c < "$CONFIG_DIR/ntfy-token")"
+  if [ "$NEEDS_LOCAL_NTFY_TOKEN" = "1" ]; then
+    EXISTING_TOKEN=""
+    if [ -f "$CONFIG_DIR/ntfy-token" ]; then
+      EXISTING_TOKEN="$(tr -d '[:space:]' < "$CONFIG_DIR/ntfy-token" || true)"
+    fi
+    if [ -z "$EXISTING_TOKEN" ]; then
+      TOKEN_VAL="$(ntfy token add --label klaxon-broker "$NTFY_USER" 2>/dev/null | grep -o 'tk_[A-Za-z0-9_]*' || true)"
+      if [ -n "$TOKEN_VAL" ]; then
+        (
+          umask 077
+          printf '%s\n' "$TOKEN_VAL" | run_priv tee "$CONFIG_DIR/ntfy-token" >/dev/null
+        )
+      else
+        echo "ERROR: ntfy token creation failed (empty token); refusing to write an empty token file" >&2
+        echo "ERROR: fix the ntfy CLI/user and re-run this installer; the broker was NOT restarted with a new token" >&2
+        exit 1
+      fi
+    fi
+    echo "ntfy token bytes: $(run_priv wc -c < "$CONFIG_DIR/ntfy-token")"
+  else
+    echo "skipped (local ntfy token not required by broker.yml)"
+  fi
 else
   echo "skipped (staged/no-services mode)"
 fi

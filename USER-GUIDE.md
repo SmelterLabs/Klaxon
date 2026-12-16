@@ -41,7 +41,7 @@ Configure your broker URL once via `KLAXON_BROKER`, `~/.klaxon-broker` (Linux/ma
 ## Interacting with persistent alerts
 
 - **Level 4:** Click **Dismiss** to clear, or **Open** to launch the destination URL and acknowledge the alert. Multi-item level-4 cards (`items` + `actions` in `POST /v1/alert`) auto-size for short lists and scroll for longer lists; each row's action button executes its configured HTTP request or URL and updates in place (`✓ Done` / `✓ Open ↗`) while keeping the card open until you finish and click **Dismiss**.
-- **Level 5:** Click **Acknowledge** on the desktop or **STOP ALARM** on the phone. The desktop siren silences automatically after `siren_timeout_seconds` (default 60s) while keeping the popup on screen until acknowledged.
+- **Level 5:** Click **Acknowledge** on the desktop or **STOP ALARM** on the phone. Acknowledging on the phone automatically closes the desktop popup and stops the siren over the broker event stream. Unattended desktop sirens silence their audio after `siren_timeout_seconds` (default 60s) while keeping the popup on screen until acknowledged.
 - **Quiet-persistent panels:** Alerts matched by a `presentation: quiet-persistent` rule appear in a non-intrusive lower-left **Waiting for you** panel grouped by `group_key`. Repeated alerts for the same group update its row in place.
 
 ## When delivery partly fails

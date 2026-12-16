@@ -7,6 +7,8 @@ Tier-5 phone call (Twilio or webhook), and an optional Discord webhook.
 
 from __future__ import annotations
 
+import asyncio
+import collections
 import hmac
 import hashlib
 import html
@@ -19,7 +21,7 @@ import sqlite3
 import threading
 import time
 from contextlib import asynccontextmanager, contextmanager
-from datetime import datetime, time as dtime
+from datetime import datetime, time as dtime, timezone
 from email.header import Header
 from pathlib import Path
 from typing import Any, Optional
@@ -29,7 +31,7 @@ from urllib.parse import quote
 import httpx
 import yaml
 from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, StreamingResponse
 from pydantic import BaseModel, Field, model_validator
 
 try:  # Package import in tests/tools; production loads this file from --app-dir.
@@ -41,7 +43,20 @@ except ImportError:  # pragma: no cover - exercised by the deployed top-level mo
     import access_policy as ap
     import outbox as ob
 
-CONFIG_DIR = Path(os.environ.get("KLAXON_CONFIG_DIR", "/etc/klaxon"))
+
+def _default_config_dir() -> Path:
+    if os.name == "nt":
+        return Path(os.environ.get("ProgramData", r"C:\ProgramData")) / "Klaxon"
+    return Path("/etc/klaxon")
+
+
+def _default_db_path() -> str:
+    if os.name == "nt":
+        return str(Path(os.environ.get("ProgramData", r"C:\ProgramData")) / "Klaxon" / "klaxon.db")
+    return "/var/lib/klaxon/klaxon.db"
+
+
+CONFIG_DIR = Path(os.environ.get("KLAXON_CONFIG_DIR") or _default_config_dir())
 log = logging.getLogger("klaxon")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
@@ -63,11 +78,18 @@ def _read_secret(path_str: str | None) -> str | None:
 class Cfg:
     def __init__(self) -> None:
         c = _read_yaml(CONFIG_DIR / "broker.yml")
-        self.ntfy_url: str = c.get("ntfy_url", "http://127.0.0.1:2586").rstrip("/")
+        raw_ntfy = c.get("ntfy_url", "http://127.0.0.1:2586")
+        raw_ntfy_str = str(raw_ntfy).strip().rstrip("/") if raw_ntfy is not None else ""
+        if raw_ntfy_str.lower() in ("", "none", "disabled", "false"):
+            self.ntfy_enabled: bool = False
+            self.ntfy_url: str = ""
+        else:
+            self.ntfy_enabled = bool(c.get("ntfy_enabled", True))
+            self.ntfy_url = raw_ntfy_str
         self.ntfy_topic: str = c.get("ntfy_topic", "klaxon")
         self.ntfy_token: str | None = _read_secret(c.get("ntfy_token_file"))
         self.discord_webhook: str | None = _read_secret(c.get("discord_webhook_file"))
-        self.db_path: Path = Path(os.environ.get("KLAXON_DB_PATH") or c.get("db_path", "/var/lib/klaxon/klaxon.db"))
+        self.db_path: Path = Path(os.environ.get("KLAXON_DB_PATH") or c.get("db_path", _default_db_path()))
         # public HTTPS base (funnel path) for the phone notification's STOP/ack button
         self.public_ack_base: str | None = (c.get("public_ack_base") or "").rstrip("/") or None
         # keys.yml: keys: [{key, source, max_tier, roles?, permissions?}]
@@ -841,6 +863,8 @@ def _deliver_ntfy(alert_id: str, leg: sqlite3.Row) -> tuple[ob.Outcome, str]:
     row, why = _open_row(alert_id)
     if row is None:
         return ob.Outcome.CANCELLED, why
+    if not getattr(cfg, "ntfy_enabled", True) or not cfg.ntfy_url:
+        return ob.Outcome.SKIPPED, "ntfy disabled"
     extra: dict[str, Any] = {}
     items = _parse_json_list(row["items_json"]) if "items_json" in row.keys() else []
     actions = _parse_json_list(row["actions_json"]) if "actions_json" in row.keys() else []
@@ -877,6 +901,8 @@ def _deliver_escalation(alert_id: str, leg: sqlite3.Row) -> tuple[ob.Outcome, st
         return ob.Outcome.CANCELLED, why
     if not cfg.escalation_enabled:
         return ob.Outcome.CANCELLED, "escalation disabled"
+    if not getattr(cfg, "ntfy_enabled", True) or not cfg.ntfy_url:
+        return ob.Outcome.SKIPPED, "ntfy disabled"
     ok = publish_ntfy(row["id"], 5, ESCALATION_PREFIX + row["title"], row["body"] or "",
                       row["click_url"], True, "default", row["action_label"] or "Open",
                       row["group_key"], extra_tags=[ESCALATION_TAG], priority=cfg.escalation_priority)
@@ -995,8 +1021,107 @@ def escalate_unacked_t5() -> list[str]:
     return outbox.run_due("escalation", _policy("escalation"))
 
 
+class _EventHub:
+    """In-process SSE fan-out for desktop renderers subscribed to GET /v1/events."""
+
+    def __init__(self, maxlen: int = 256) -> None:
+        self._lock = threading.Lock()
+        self._seq = 0
+        self._history: collections.deque[dict[str, Any]] = collections.deque(maxlen=maxlen)
+        self._subscribers: list[tuple[asyncio.AbstractEventLoop, asyncio.Queue[Optional[dict[str, Any]]]]] = []
+        self._stopping = False
+
+    def start(self) -> None:
+        with self._lock:
+            self._stopping = False
+
+    def stop(self) -> None:
+        with self._lock:
+            self._stopping = True
+            subs = list(self._subscribers)
+        for loop, q in subs:
+            if not loop.is_closed():
+                loop.call_soon_threadsafe(q.put_nowait, None)
+
+    def publish(self, event_type: str, **payload: Any) -> dict[str, Any]:
+        with self._lock:
+            self._seq += 1
+            record: dict[str, Any] = {"id": str(self._seq), "seq": self._seq, "event": event_type, **payload}
+            self._history.append(record)
+            subs = list(self._subscribers)
+        for loop, q in subs:
+            if not loop.is_closed():
+                loop.call_soon_threadsafe(q.put_nowait, record)
+        return record
+
+    def subscribe(
+        self,
+        loop: asyncio.AbstractEventLoop,
+        since: Optional[int] = None,
+    ) -> tuple[int, list[dict[str, Any]], asyncio.Queue[Optional[dict[str, Any]]]]:
+        q: asyncio.Queue[Optional[dict[str, Any]]] = asyncio.Queue()
+        with self._lock:
+            seq = self._seq
+            replay = [
+                ev for ev in self._history if since is not None and since >= 0 and int(ev["seq"]) > since
+            ]
+            if self._stopping:
+                q.put_nowait(None)
+            else:
+                self._subscribers.append((loop, q))
+        return seq, replay, q
+
+    def unsubscribe(
+        self,
+        loop: asyncio.AbstractEventLoop,
+        q: asyncio.Queue[Optional[dict[str, Any]]],
+    ) -> None:
+        with self._lock:
+            if (loop, q) in self._subscribers:
+                self._subscribers.remove((loop, q))
+
+
+event_hub = _EventHub()
+
+
+def _publish_alert_event(
+    alert_id: str,
+    source: str,
+    eff: int,
+    title: str,
+    body: str,
+    click: Optional[str],
+    ack: bool,
+    presentation: str,
+    action_label: str,
+    group_key: Optional[str],
+    items: list[dict[str, Any]],
+    actions: list[dict[str, Any]],
+) -> None:
+    event_hub.publish(
+        "alert",
+        alert={
+            "id": alert_id,
+            "ts": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
+            "source": source,
+            "severity_effective": eff,
+            "title": title,
+            "body": body,
+            "click_url": click,
+            "ack_required": bool(ack),
+            "acked_at": None,
+            "presentation": presentation,
+            "action_label": action_label,
+            "group_key": group_key,
+            "items": items,
+            "actions": actions,
+        },
+    )
+
+
 @asynccontextmanager
 async def _lifespan(_: FastAPI):
+    event_hub.start()
     outbox.recover(ambiguous_legs={"call"})
     outbox.start(LEG_ORDER, _policy, cfg.outbox_poll_s, _before_pass)
     log.info("outbox workers %s (poll %.1fs); re-delivery %s (window %dm, max %d attempts);"
@@ -1007,6 +1132,7 @@ async def _lifespan(_: FastAPI):
     try:
         yield
     finally:
+        event_hub.stop()
         outbox.stop()
 
 
@@ -1289,6 +1415,11 @@ def post_alert(alert: AlertIn, src: dict = Depends(_require(ap.PERM_PUBLISH))) -
                                 presentation, click, action_label, group_key)
     admitted_ms = (time.monotonic() - started) * 1000
 
+    if not suppressed and eff >= 2:
+        _publish_alert_event(
+            alert_id, source, eff, alert.title, alert.body, click, ack,
+            presentation, action_label, group_key, items, actions,
+        )
     if legs:
         _first_attempts(alert_id, [leg.name for leg in legs if leg.name != "escalation"], eff)
     receipt = _receipt(alert_id, replayed=False)
@@ -1382,15 +1513,22 @@ def _degraded_fanout(alert_id: str, source: str, alert: AlertIn, eff: int, ack: 
     else:
         results: dict[str, str] = {}
         if eff >= 2:
-            priority = cfg.escalation_priority if eff == 5 else None
-            extra: dict[str, Any] = {"priority": priority}
-            if items:
-                extra["items"] = items
-            if actions:
-                extra["actions"] = actions
-            results["ntfy"] = "ntfy" if publish_ntfy(alert_id, eff, alert.title, alert.body, click, ack,
-                                                     presentation, action_label, group_key,
-                                                     **extra) else "ntfy-FAILED"
+            _publish_alert_event(
+                alert_id, source, eff, alert.title, alert.body, click, ack,
+                presentation, action_label, group_key, items, actions,
+            )
+            if not getattr(cfg, "ntfy_enabled", True) or not cfg.ntfy_url:
+                results["ntfy"] = "ntfy-skipped"
+            else:
+                priority = cfg.escalation_priority if eff == 5 else None
+                extra: dict[str, Any] = {"priority": priority}
+                if items:
+                    extra["items"] = items
+                if actions:
+                    extra["actions"] = actions
+                results["ntfy"] = "ntfy" if publish_ntfy(alert_id, eff, alert.title, alert.body, click, ack,
+                                                         presentation, action_label, group_key,
+                                                         **extra) else "ntfy-FAILED"
         if call_withheld:
             log.error("alert %s: call WITHHELD (database unavailable, cannot rule out a duplicate);"
                       " sent to the audible channel instead", alert_id)
@@ -1425,6 +1563,7 @@ def ack_alert(alert_id: str, src: dict = Depends(_require(ap.PERM_ACK, "alert_id
             if not exists:
                 raise HTTPException(404, "unknown alert id")
         cancelled = outbox.cancel(conn, alert_id, ACK_CANCELS, "acknowledged")
+    event_hub.publish("ack", alert_id=alert_id)
     log.info("ack %s by %s%s", alert_id, src["source"],
              f"; cancelled {','.join(cancelled)}" if cancelled else "")
     return {"id": alert_id, "acked": True}
@@ -1508,6 +1647,13 @@ def complete_alert_item(
             "UPDATE alerts SET items_json=? WHERE id=?",
             (json.dumps(items, ensure_ascii=False), alert_id),
         )
+    event_hub.publish(
+        "item",
+        alert_id=alert_id,
+        item_id=item_id,
+        completed=matched["completed"],
+        result_url=matched.get("result_url"),
+    )
     return {
         "id": alert_id,
         "item_id": item_id,
@@ -1585,13 +1731,55 @@ def route_check(payload: RouteCheckIn, request: Request) -> dict[str, Any]:
     return {"ok": db_ok, "mode": payload.mode, "sent_alert": False, "fanout": False, "db": db_ok}
 
 
+@app.get("/v1/events")
+async def stream_events(
+    request: Request,
+    since: Optional[int] = None,
+    once: bool = False,
+    src: dict = Depends(_require(ap.PERM_READ)),
+) -> StreamingResponse:
+    if src.get("is_scoped_token"):
+        raise HTTPException(403, "scoped tokens cannot stream events")
+    loop = asyncio.get_running_loop()
+    seq, replay, q = event_hub.subscribe(loop, since=since)
+
+    async def _gen():
+        try:
+            yield f"data: {json.dumps({'event': 'open', 'seq': seq})}\n\n"
+            for ev in replay:
+                yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
+            if once:
+                return
+            while True:
+                if await request.is_disconnected():
+                    return
+                try:
+                    ev = await asyncio.wait_for(q.get(), timeout=15.0)
+                except asyncio.TimeoutError:
+                    yield ": keepalive\n\n"
+                    continue
+                if ev is None:
+                    return
+                yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
+        finally:
+            event_hub.unsubscribe(loop, q)
+
+    return StreamingResponse(
+        _gen(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
 @app.get("/v1/health")
 def health() -> dict[str, Any]:
+    ntfy_enabled = bool(getattr(cfg, "ntfy_enabled", True) and cfg.ntfy_url)
     ntfy_ok = False
-    try:
-        ntfy_ok = httpx.get(f"{cfg.ntfy_url}/v1/health", timeout=5).status_code == 200
-    except httpx.HTTPError:
-        pass
+    if ntfy_enabled:
+        try:
+            ntfy_ok = httpx.get(f"{cfg.ntfy_url}/v1/health", timeout=5).status_code == 200
+        except httpx.HTTPError:
+            pass
     db_ok, unacked, failed_1h, awaiting, legs = False, None, None, None, {}
     heartbeat_age, route_age_s, extra = None, None, {}
     try:
@@ -1636,7 +1824,8 @@ def health() -> dict[str, Any]:
     # A configured but unusable token secret: alerts still flow (legacy links),
     # but the deployment is not what the operator set up, so not healthy.
     secret_problem = _token_secret_problem()
-    return {"healthy": ntfy_ok and db_ok and not secret_problem, "ntfy": ntfy_ok, "db": db_ok,
+    return {"healthy": (ntfy_ok or not ntfy_enabled) and db_ok and not secret_problem,
+            "ntfy": ntfy_ok, "ntfy_enabled": ntfy_enabled, "db": db_ok,
             "token_secret_invalid": bool(secret_problem),
             "open_unacked_t5": unacked, "failed_deliveries_1h": failed_1h,
             "awaiting_redelivery": awaiting,

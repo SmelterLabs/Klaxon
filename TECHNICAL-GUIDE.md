@@ -29,8 +29,8 @@ The authoritative wire specification is [deploy/CONTRACT.md](deploy/CONTRACT.md)
 
 | Component | Default paths | Notes |
 |---|---|---|
-| `broker/` | Code: `/opt/klaxon`<br>Config: `/etc/klaxon/{broker.yml,rules.yml,keys.yml}` (`0600`)<br>DB: `/var/lib/klaxon/klaxon.db` | Deployed via `deploy/install-broker.sh --src <dir>`. Creates automatic code/venv snapshots under `/opt/klaxon/backups/` and rolls back automatically if `/v1/health` fails after restart. |
-| `renderer/` | Code: `renderer/renderer.py` + `.venv`<br>Config: `%ProgramData%\Klaxon\renderer.yml`<br>Logs: `%ProgramData%\Klaxon\logs\` | Run at logon via `pythonw.exe`. Persists `sse-last-id` for ntfy replay and `pending-acks.json` for offline acknowledgement recovery. |
+| `broker/` | Linux: `/opt/klaxon`, `/etc/klaxon/*`, `/var/lib/klaxon/klaxon.db`<br>Windows: `%ProgramData%\Klaxon\{broker.yml,rules.yml,keys.yml,klaxon.db}` | Onboarding via `deploy/setup-broker.sh` (Linux) or `deploy/setup-pc.ps1 -Mode local` (Windows). Upgrades/rollbacks on Linux via `deploy/install-broker.sh --src <dir>`. |
+| `renderer/` | Code: `renderer/renderer.py` + `.venv`<br>Config: `%ProgramData%\Klaxon\renderer.yml`<br>Logs: `%ProgramData%\Klaxon\logs\` | Paired via `deploy/setup-pc.ps1`. Streams live alerts and remote acknowledgements from `GET {broker}/v1/events` using `pc.key` (with automatic fallback to `ntfy` SSE when configured against older brokers). |
 | `helpers/` | `helpers/alert.sh` (POSIX)<br>`helpers/alert.ps1` (Windows) | Read broker URL from `KLAXON_BROKER`, `~/.klaxon-broker`, or `%ProgramData%\Klaxon\broker.url` (fallback `http://127.0.0.1:8590`). Read bearer key from `KLAXON_KEY_FILE`, `~/.klaxon-key`, or `%ProgramData%\Klaxon\pc.key`. |
 | `deploy/probes/` | `/opt/klaxon/probes/` | `call_route_check.py` (hourly no-dial Twilio/webhook check), `silent_route_check.py`, `independent_monitor.py`, `phone_presentation_drill.py`. |
 
@@ -39,7 +39,7 @@ The authoritative wire specification is [deploy/CONTRACT.md](deploy/CONTRACT.md)
 ### `broker.yml` (`/etc/klaxon/broker.yml`)
 
 See [deploy/broker.yml.example](deploy/broker.yml.example) for all options:
-- **Transport & storage:** `ntfy_url`, `ntfy_topic`, `ntfy_token_file`, `discord_webhook_file`, `db_path`, `public_ack_base`.
+- **Transport & storage:** `ntfy_enabled` (`true` by default; set `false` for desktop-only deployments without mobile push), `ntfy_url` (supports self-hosted `http://127.0.0.1:2586` or zero-server `https://ntfy.sh` with a private random `ntfy_topic`), `ntfy_token_file`, `discord_webhook_file`, `db_path`, `public_ack_base`.
 - **Security:** `token_secret_file` (server-only >=16-char secret signing expiring `kx1.` phone `ack` and `detail` tokens) and `allow_legacy_keys` (`true` during migration, `false` once all `keys.yml` entries carry `roles`).
 - **Custom URI schemes:** `allowed_schemes` adds custom desktop URI schemes (beyond `http`, `https`, `mailto`) accepted in `click_url` and Tier-4 action buttons. Mirror the same list in `renderer.yml`.
 - **Tier-5 outbound calling (`call:`):**
