@@ -1,0 +1,14 @@
+[Unit]
+Description=Klaxon alert broker
+After=network-online.target ntfy.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=klaxon
+ExecStart=/opt/klaxon/venv/bin/uvicorn klaxon_broker:app --host 0.0.0.0 --port 8590 --app-dir /opt/klaxon --no-access-log
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

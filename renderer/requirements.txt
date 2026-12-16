@@ -1,0 +1,5 @@
+requests
+windows-toasts
+pystray
+Pillow
+PyYAML

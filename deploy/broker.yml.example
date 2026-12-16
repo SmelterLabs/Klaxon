@@ -1,0 +1,60 @@
+# Copy to /etc/klaxon/broker.yml (mode 0600, owned by the service user).
+# Keep secrets in separate 0600 files referenced via *_file keys.
+
+ntfy_url: "http://127.0.0.1:2586"
+ntfy_topic: "klaxon"
+ntfy_token_file: "/etc/klaxon/ntfy-token"
+discord_webhook_file: "/etc/klaxon/discord-webhook"
+db_path: "/var/lib/klaxon/klaxon.db"
+
+# External HTTPS base pointing to this broker (used by phone STOP/Dismiss buttons
+# and signed /v1/detail/<id> fallback links).
+public_ack_base: "https://alerts.example.com/kx"
+
+# Server-only signing secret (>=16 chars) for expiring scoped phone/detail tokens.
+token_secret_file: "/etc/klaxon/token-secret"
+
+# Set to false after migrating keys.yml to explicit roles (`publisher`, `renderer`).
+allow_legacy_keys: true
+
+# Extra custom URI schemes allowed in click_url and action buttons beyond
+# http, https, and mailto (for example desktop app deep links).
+allowed_schemes: []
+
+# Optional source + title-prefix fallback action routes when an alert omits click_url.
+action_routes: []
+#   - source: "server"
+#     title_prefix: "Backup failed"
+#     url: "https://status.example.com/backups"
+#     label: "Open backups"
+
+# Tier-5 outbound phone call configuration.
+# Supports direct Twilio Voice (`provider: "twilio"`) or a custom JSON webhook (`provider: "webhook"`).
+call:
+  enabled: false
+  provider: "twilio"
+  to_number_file: "/etc/klaxon/call-to-number"
+
+  # Twilio Voice settings (used when provider: "twilio")
+  account_sid_file: "/etc/klaxon/twilio-account-sid"
+  auth_token_file: "/etc/klaxon/twilio-auth-token"
+  from_number_file: "/etc/klaxon/twilio-from-number"
+  voice: "alice"
+
+  # Custom webhook settings (used when provider: "webhook")
+  # url: "https://voice-bridge.example.com/outbound-call"
+  # key_file: "/etc/klaxon/call-key"
+  # recipient: "Operator"
+  # greeting: "Urgent Klaxon alert: {title}."
+
+redelivery:
+  enabled: true
+  interval_seconds: 30
+  window_minutes: 60
+  max_attempts: 20
+  min_spacing_seconds: 60
+
+escalation:
+  enabled: true
+  after_minutes: 3
+  priority: 4

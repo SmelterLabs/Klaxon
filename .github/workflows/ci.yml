@@ -1,0 +1,71 @@
+name: ci
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+        with:
+          enable-cache: true
+      - run: uv venv --python 3.12
+      - run: uv pip install -r broker/requirements.txt requests pytest
+      - name: Run broker, helper, and renderer test suites
+        run: |
+          PYTHONPATH=.:tests .venv/bin/pytest -q tests broker/test_broker_delivery.py broker/test_click_targets.py
+          PYTHONPATH=.:renderer:tests .venv/bin/python renderer/test_backlog.py
+
+  private-terms:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out the change, as data
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: pr
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check out the checker from the base branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: trusted
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
+          sparse-checkout: scripts
+          persist-credentials: false
+      - name: private-terms check
+        env:
+          PRIVATE_TERMS_SHA256: ${{ secrets.PRIVATE_TERMS_SHA256 }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          GIT_AUTHOR_NAME: ci
+          GIT_AUTHOR_EMAIL: ci@users.noreply.github.com
+          GIT_COMMITTER_NAME: ci
+          GIT_COMMITTER_EMAIL: ci@users.noreply.github.com
+        run: |
+          if [ -z "$PRIVATE_TERMS_SHA256" ]; then
+            echo "no denylist secret in this run; skipped"
+            exit 0
+          fi
+          export KLAXON_PRIVATE_TERMS_FILE="$RUNNER_TEMP/private_terms.sha256"
+          printf '%s\n' "$PRIVATE_TERMS_SHA256" > "$KLAXON_PRIVATE_TERMS_FILE"
+          mkdir pr/.trusted
+          cp trusted/scripts/check_private_terms.py pr/.trusted/
+          python3 -I pr/.trusted/check_private_terms.py
+          case "$BASE" in ""|0000000000000000000000000000000000000000) exit 0 ;; esac
+          git -C pr log --format='%B%n%ae%n%ce' "$BASE..$HEAD" \
+            | grep -viE '^([0-9]+\+)?[a-z0-9-]+@users\.noreply\.github\.com$' \
+            > "$RUNNER_TEMP/commits.txt" || true
+          python3 -I pr/.trusted/check_private_terms.py --message "$RUNNER_TEMP/commits.txt"

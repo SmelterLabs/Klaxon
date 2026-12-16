@@ -1,0 +1,49 @@
+# Hardened systemd unit for Klaxon alert broker
+#
+# Hardening directives:
+# 1. Sandboxing: ProtectSystem=strict, ProtectHome=true, PrivateTmp=true
+# 2. Kernel/privilege protection: NoNewPrivileges=true, ProtectKernelTunables=true
+# 3. Path isolation: ReadWritePaths limited strictly to DB and config directories
+# 4. Access log disabled so scoped action/detail tokens in request URLs
+#    are not written to the systemd journal.
+
+[Unit]
+Description=Klaxon alert broker (Hardened)
+After=network-online.target ntfy.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=klaxon
+Group=klaxon
+
+# Bind 0.0.0.0 when off-host publishers and desktop renderers connect over a
+# private network or VPN; restrict network ingress with host firewall rules.
+ExecStart=/opt/klaxon/venv/bin/uvicorn klaxon_broker:app --host 0.0.0.0 --port 8590 --app-dir /opt/klaxon --no-access-log
+
+Restart=always
+RestartSec=5
+
+Environment="KLAXON_CONFIG_DIR=/etc/klaxon"
+Environment="KLAXON_DB_PATH=/var/lib/klaxon/klaxon.db"
+
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+
+ReadOnlyPaths=/opt/klaxon
+ReadWritePaths=/var/lib/klaxon
+ConfigurationDirectory=klaxon
+
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+[Install]
+WantedBy=multi-user.target

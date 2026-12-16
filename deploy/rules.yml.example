@@ -1,0 +1,26 @@
+# Copy to /etc/klaxon/rules.yml.
+# Rules run after per-source max_tier caps in keys.yml, in file order,
+# followed by quiet-hours demotion (tier 4 only; tier 5 always fires) and dedupe.
+
+dedupe_window_minutes: 30
+
+# Optional quiet hours: demote tier-4 alerts to tier-3 during overnight hours.
+# Tier-5 alerts never demote.
+# quiet_hours:
+#   start: "22:00"
+#   end: "07:00"
+#   demote_4_to: 3
+
+rules: []
+# Examples:
+#   - match: {source: "batch-worker"}
+#     action: {max_tier: 3}
+#   - match: {title_contains: "database down"}
+#     action: {min_tier: 4}
+#   - match: {source: "noisy-monitor", title_prefix: "Flaky check:"}
+#     action: {mute: true}
+#   - match: {source: "workstation", title_prefix: "Quota reset: "}
+#     action:
+#       max_tier: 3
+#       presentation: "quiet-persistent"
+#       group_key_prefix: "quota:"

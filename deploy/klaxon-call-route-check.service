@@ -1,0 +1,9 @@
+[Unit]
+Description=Klaxon: check the tier-5 phone call route without dialing
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=klaxon
+Environment=HOME=/var/lib/klaxon
+ExecStart=/opt/klaxon/venv/bin/python /opt/klaxon/probes/call_route_check.py

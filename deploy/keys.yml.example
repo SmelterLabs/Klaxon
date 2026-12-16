@@ -1,0 +1,18 @@
+# Copy to /etc/klaxon/keys.yml (mode 0600, owned by the service user).
+# Generate random tokens with: openssl rand -hex 24
+
+keys:
+  - key: "replace-with-random-hex-publisher-key-1"
+    source: "workstation"
+    max_tier: 5
+    roles: ["publisher"]
+
+  - key: "replace-with-random-hex-publisher-key-2"
+    source: "server"
+    max_tier: 5
+    roles: ["publisher"]
+
+  - key: "replace-with-random-hex-renderer-key"
+    source: "renderer"
+    max_tier: 1
+    roles: ["renderer"]
