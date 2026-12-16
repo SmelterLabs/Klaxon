@@ -1,18 +1,22 @@
-# Copy to /etc/klaxon/keys.yml (mode 0600, owned by the service user).
+# Copy to /etc/klaxon/keys.yml on Linux (or %ProgramData%\Klaxon\keys.yml on Windows).
 # Generate random tokens with: openssl rand -hex 24
 
 keys:
-  - key: "replace-with-random-hex-publisher-key-1"
+  # Workstation key: lets alert.ps1 publish alerts AND lets the desktop renderer
+  # stream /v1/events, load open alerts, and acknowledge popups with a single pc.key.
+  - key: "replace-with-random-hex-workstation-key"
     source: "workstation"
     max_tier: 5
-    roles: ["publisher"]
+    roles: ["publisher", "renderer"]
 
-  - key: "replace-with-random-hex-publisher-key-2"
+  # Server publisher key: used by alert.sh and local monitors on the broker host.
+  - key: "replace-with-random-hex-server-key"
     source: "server"
     max_tier: 5
     roles: ["publisher"]
 
-  - key: "replace-with-random-hex-renderer-key"
-    source: "renderer"
-    max_tier: 1
-    roles: ["renderer"]
+  # Optional read/ack-only renderer key if you prefer separating publish and render keys.
+  # - key: "replace-with-random-hex-renderer-key"
+  #   source: "renderer"
+  #   max_tier: 1
+  #   roles: ["renderer"]

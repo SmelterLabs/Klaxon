@@ -7,7 +7,7 @@ All authenticated endpoints require `Authorization: Bearer <token>` (configured 
 | Role | Permissions | Endpoints |
 |---|---|---|
 | `publisher` | `publish` | `POST /v1/alert` |
-| `renderer` | `read`, `ack` | `GET /v1/alerts`, `GET /v1/alerts/{id}`, `POST /v1/ack/{id}`, `POST /v1/alerts/{id}/items/{item_id}`, `POST /v1/renderer/heartbeat` |
+| `renderer` | `read`, `ack` | `GET /v1/events`, `GET /v1/alerts`, `GET /v1/alerts/{id}`, `POST /v1/ack/{id}`, `POST /v1/alerts/{id}/items/{item_id}`, `POST /v1/renderer/heartbeat` |
 | `admin` / `operator` | `publish`, `read`, `ack`, `admin` | All endpoints |
 
 ---
@@ -80,7 +80,11 @@ All authenticated endpoints require `Authorization: Bearer <token>` (configured 
 
 - **Idempotency:** Repeating `POST /v1/alert` from the same `source` with the same `request_id` returns the stored receipt with `replayed: true` without re-delivering.
 - **Database outage degraded mode:** If SQLite cannot commit admission, the broker fans out `ntfy` and `discord` immediately, withholds any Tier-5 phone call (`call-WITHHELD`, `call_withheld: true`) to prevent duplicate calls on producer retries, and returns `durable: false`.
-- **Leg status tokens in `delivered`:** `<leg>`, `<leg>-pending`, `<leg>-FAILED`, `call-UNCONFIRMED` (ambiguous post-dispatch call outcome), `call-WITHHELD`, `discord-skipped`, `redelivered`, `escalated`.
+- **Leg status tokens in `delivered`:** `<leg>`, `<leg>-pending`, `<leg>-FAILED`, `<leg>-skipped` (`discord-skipped`, `ntfy-skipped` when `ntfy_enabled: false`), `call-UNCONFIRMED` (ambiguous post-dispatch call outcome), `call-WITHHELD`, `redelivered`, `escalated`.
+
+### `GET /v1/events?since=<seq>`
+
+Authenticated Server-Sent Events stream (`renderer` or `admin` bearer role; scoped single-alert tokens refused) delivering live hydrated `alert`, `ack`, and `item` JSON frames to desktop renderers over the broker's single port and key, with a 256-event in-memory ring buffer for seamless reconnects.
 
 ### `POST /v1/ack/{alert_id}`
 

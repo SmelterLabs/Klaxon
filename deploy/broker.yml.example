@@ -1,6 +1,11 @@
-# Copy to /etc/klaxon/broker.yml (mode 0600, owned by the service user).
-# Keep secrets in separate 0600 files referenced via *_file keys.
+# Copy to /etc/klaxon/broker.yml on Linux (or %ProgramData%\Klaxon\broker.yml on Windows).
+# Keep secrets in separate restricted files referenced via *_file keys.
 
+# Mobile push via ntfy:
+# - Self-hosted ntfy: "http://127.0.0.1:2586" (with ntfy_token_file)
+# - Zero-server mobile push: "https://ntfy.sh" with a long random ntfy_topic
+# - Desktop-only (no mobile push): set ntfy_enabled: false
+ntfy_enabled: true
 ntfy_url: "http://127.0.0.1:2586"
 ntfy_topic: "klaxon"
 ntfy_token_file: "/etc/klaxon/ntfy-token"

@@ -1,33 +1,29 @@
-# Klaxon renderer config.
+# Klaxon desktop renderer config.
 # Deployed location: %ProgramData%\Klaxon\renderer.yml
 # Dev fallback:      renderer.yml next to renderer.py
-# Copy this file to one of those paths and fill in real values.
+#
+# Standard setup (generated automatically by deploy\setup-pc.ps1) requires only
+# broker_base_url plus a key in %ProgramData%\Klaxon\pc.key (or broker_key below).
+# The renderer streams alerts and cross-device acknowledgements directly from
+# GET {broker_base_url}/v1/events over that single port and key.
 
-# ntfy server the broker publishes to.
-ntfy_base_url: "http://127.0.0.1:2586"
-
-# ntfy topic.
-ntfy_topic: "klaxon"
-
-# ntfy auth — EITHER username+password (Basic) OR token (Bearer).
-# Leave the unused mechanism empty. Token wins if both are set.
-ntfy_username: ""
-ntfy_password: ""
-ntfy_token: ""
-
-# Klaxon broker API.
 broker_base_url: "http://127.0.0.1:8590"
 
-# Bearer key for the broker (used for /v1/ack and the startup
-# /v1/alerts?state=open backlog fetch).
+# Optional: explicit key or path to key file. When left blank, the renderer
+# automatically reads %ProgramData%\Klaxon\renderer.key or pc.key.
 broker_key: ""
+# broker_key_file: "C:\\ProgramData\\Klaxon\\pc.key"
 
 # Optional extra custom URL schemes allowed for click_url / OPEN actions
 # beyond http, https, and mailto (e.g. ["slack", "vscode"]).
 allowed_schemes: []
 
-# Reserved for future quiet-hours support. Currently loaded but unused.
-quiet: false
-
 # Seconds before the tier-5 siren SOUND stops on its own (popup stays until acknowledged). Default 60.
 siren_timeout_seconds: 60
+
+# Optional legacy/direct ntfy SSE fallback (only needed when stream: "ntfy"
+# or when pairing with an older broker without GET /v1/events).
+# stream: "auto"   # "auto" (default), "broker", or "ntfy"
+# ntfy_base_url: "http://127.0.0.1:2586"
+# ntfy_topic: "klaxon"
+# ntfy_token: ""
