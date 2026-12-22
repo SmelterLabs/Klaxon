@@ -17,6 +17,17 @@ Klaxon routes alerts from scripts, monitors, and AI agents to the surfaces you w
 
 Routing rules in `/etc/klaxon/rules.yml` can cap, raise, mute, group, or deduplicate alerts, and optional `quiet_hours` can demote level-4 alerts overnight. Level 5 is never reduced by quiet hours.
 
+### How loud the level-5 follow-up is
+
+The `UNACKNOWLEDGED` push goes out at the highest phone priority (5) when phone calls are off. When calls are on it goes out at priority 4, so that a phone set to mute priority 5 in favor of the call still makes a sound if the call fails. To choose the priority yourself, set it in `broker.yml` and restart the broker:
+
+```yaml
+escalation:
+  priority: 5
+```
+
+A value you already set is always used. If you upgrade from a version that always used priority 4 and never set a value, your install stays at 4 until you set one.
+
 ## Sending an alert
 
 Configure your broker URL once via `KLAXON_BROKER`, `~/.klaxon-broker` (Linux/macOS), or `%ProgramData%\Klaxon\broker.url` (Windows), and store your publisher API key in `~/.klaxon-key` or `%ProgramData%\Klaxon\pc.key`.

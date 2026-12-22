@@ -188,6 +188,7 @@ class ReleaseJourney(unittest.TestCase):
         self.sweep()
         self.assertEqual(len(self.attempted), before + 2)
         self.assertIn("kx-escalated", self.attempted[-1]["headers"]["Tags"])
+        self.assertEqual(self.attempted[-1]["headers"]["Priority"], "5", "calls are off: as loud as the first push")
         self.request("POST", f"/v1/ack/{first['id']}", key=RENDERER)
         self.assertIsNotNone(self.alert(first["id"])["acked_at"])
         accepted, attempted = len(self.sent), len(self.attempted)

@@ -19,5 +19,4 @@ final report and PR, which list every changed file, not just the large changes.
 ## Start from GitHub, leave the why in the repo (every session, local or cloud)
 
 - **Start from the latest.** Before changing anything, `git fetch` and bring your branch up to date with GitHub (`git pull --ff-only` on a clean branch). Cloud sessions and other local sessions merge work here; a stale folder silently undoes it.
-- **Every commit reaches GitHub.** Local commits auto-push their branch (a post-commit hook). If `main` is locked on GitHub, work on a branch and land it through a pull request.
-- **Leave the why in the repo, not in the chat.** Each PR or commit message says what changed and why. Record decisions and gotchas in `TECHNICAL-GUIDE.md` (or `docs/`), and add a dated note to `journal/` when the repo keeps one, in the same change. Conversations do not travel between sessions; the repo does.
+- **Leave the why in the repo, not in the chat.** Each PR or commit message says what changed and why. Record decisions and gotchas in `TECHNICAL-GUIDE.md` (or `docs/`), in the same change. Conversations do not travel between sessions; the repo does.

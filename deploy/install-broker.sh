@@ -541,7 +541,7 @@ public_ack_base: "https://alerts.example.com/kx"
 # escalation:
 #   enabled: true
 #   after_minutes: 3
-#   priority: 4
+#   priority: 5   # when unset: 5 with calls off, 4 with calls on
 EOF
 fi
 if [ ! -f "$CONFIG_DIR/rules.yml" ]; then

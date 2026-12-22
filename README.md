@@ -1,5 +1,7 @@
 # Klaxon
 
+**Desktop pop-ups are Windows only.** The broker runs on Linux or Windows, and alerts can be sent from Windows, Linux and macOS. On a Mac or Linux desktop, alerts arrive by phone push, Discord or phone call instead.
+
 Self-hosted tiered urgency alert system for workstations, phones, and AI agents. Scripts, scheduled monitors, and agents publish alerts with a declared severity (`1`–`5`) via `alert.sh`, `alert.ps1`, or `POST /v1/alert`; the Klaxon broker persists every alert to SQLite, applies routing/quiet-hours/deduplication rules, streams live popups and cross-device acknowledgements to your desktop, pushes mobile alerts via `ntfy`, and places an outbound Tier-5 voice call via Twilio or a custom webhook.
 
 ## Severity Tiers

@@ -412,6 +412,44 @@ class Tier5Escalation(_BrokerBase):
         self.assertEqual(kwargs["priority"], 4, "phone's audible channel; priority 5 is muted there")
         self.assertEqual(self.row(alert_id)["delivered"], "discord-skipped,ntfy,escalated")
 
+    def _load_cfg(self, text):
+        config_dir = Path(self.tmp.name) / "config"
+        config_dir.mkdir(exist_ok=True)
+        (config_dir / "broker.yml").write_text(text, encoding="utf-8")
+        with patch.object(b, "CONFIG_DIR", config_dir):
+            config = b.Cfg()
+        b._apply_saved_defaults(config)
+        return config
+
+    def _make_pre_upgrade_db(self):
+        with closing(sqlite3.connect(b.cfg.db_path)) as conn, conn:
+            conn.execute("DELETE FROM broker_state")
+            conn.execute("PRAGMA user_version=2")
+
+    def test_new_install_follow_up_priority_depends_on_calls(self):
+        b.init_db()  # a restart of a new install must not look like an upgrade
+        for text, expected in (("", 5), ("call: {enabled: false}", 5), ("call: {enabled: true}", 4),
+                               ("escalation: {priority: 3}", 3),
+                               ("call: {enabled: true}\nescalation: {priority: 5}", 5)):
+            with self.subTest(text):
+                self.assertEqual(self._load_cfg(text).escalation_priority, expected)
+
+    def test_upgraded_install_keeps_its_follow_up_priority(self):
+        self._make_pre_upgrade_db()
+        b.init_db()
+        b.init_db()  # and it survives later restarts
+        for text, expected in (("", 4), ("call: {enabled: false}", 4), ("call: {enabled: true}", 4),
+                               ("escalation: {after_minutes: 5}", 4),
+                               ("escalation: {priority: 5}", 5), ("escalation: {priority: 2}", 2)):
+            with self.subTest(text):
+                self.assertEqual(self._load_cfg(text).escalation_priority, expected)
+
+    def test_upgrade_does_not_repeat_the_outbox_backfill(self):
+        self._make_pre_upgrade_db()
+        with patch.object(b, "_backfill_legacy_legs") as backfill:
+            b.init_db()
+        backfill.assert_not_called()
+
     def test_failed_call_escalates_immediately_without_waiting(self):
         b.cfg.call_enabled = True
         with patch.object(b, "publish_ntfy", return_value=True), \

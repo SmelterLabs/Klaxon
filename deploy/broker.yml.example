@@ -62,4 +62,7 @@ redelivery:
 escalation:
   enabled: true
   after_minutes: 3
-  priority: 4
+  # ntfy priority (1-5) of the UNACKNOWLEDGED follow-up push. When unset: 5 with phone
+  # calls off, 4 with calls on (audible on a phone that mutes 5 in favor of the call).
+  # An install upgraded from a version that always used 4 keeps 4 until this is set.
+  # priority: 5
