@@ -121,7 +121,7 @@ Returns operational counts and booleans only (never alert titles, bodies, keys, 
 
 - **Twilio Voice (`call.provider: "twilio"`):** `POST {twilio_api_base}/2010-04-01/Accounts/{AccountSid}/Calls.json` with Basic Auth and inline `<Response><Say>` TwiML reading the alert title and body.
 - **Custom Webhook (`call.provider: "webhook"`):** `POST {call.url}` with `Authorization: Bearer {call.key}`, `Idempotency-Key: klaxon-call-{alert_id}`, and JSON `{to_number, recipient, purpose, greeting, context_pack}` expecting `200` with `{"ok": true}`.
-- **Unacknowledged Escalation:** If an unacknowledged Tier-5 alert's call fails/is ambiguous (immediate) or remains unacknowledged after `escalation.after_minutes` (default `3`), the broker publishes a one-time `UNACKNOWLEDGED: <title>` push at `escalation.priority` (default `4`).
+- **Unacknowledged Escalation:** If an unacknowledged Tier-5 alert's call fails/is ambiguous (immediate) or remains unacknowledged after `escalation.after_minutes` (default `3`), the broker publishes a one-time `UNACKNOWLEDGED: <title>` push at `escalation.priority` (default `5` when `call.enabled` is false, `4` when it is true; an install upgraded from a version that always used `4` keeps `4` until the setting is present).
 
 ---
 

@@ -46,6 +46,9 @@ See [deploy/broker.yml.example](deploy/broker.yml.example) for all options:
   - `provider: "twilio"` — dials directly via Twilio's `Calls.json` REST API using inline `<Say>` TwiML (`account_sid_file`, `auth_token_file`, `from_number_file`, `to_number_file`, `voice`).
   - `provider: "webhook"` — posts a JSON call briefing with `Authorization: Bearer <key>` and `Idempotency-Key: klaxon-call-<id>` to `call.url` (`url`, `key_file`, `to_number_file`, `recipient`, `greeting`).
 
+- **Tier-5 follow-up (`escalation:`):** `enabled`, `after_minutes`, and `priority`, the ntfy priority of the `UNACKNOWLEDGED` push. Unset, `priority` is `5` with calls off, so the follow-up is never quieter than the first alert, and `4` with calls on, so a phone that mutes priority 5 in favor of the call still sounds. The degraded no-database push uses the same value.
+  - **Upgrades:** the default used to be `4` in every case. The schema 3 migration in `init_db` saves `4` in the `broker_state` table of any database that already existed, and `_apply_saved_defaults` uses it while `broker.yml` has no `escalation.priority`. It is stored in the database because the service may not be able to write to its config directory and the setup scripts rewrite `broker.yml`. A new database gets no saved value.
+
 ### `rules.yml` (`/etc/klaxon/rules.yml`)
 
 See [deploy/rules.yml.example](deploy/rules.yml.example):

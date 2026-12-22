@@ -1,6 +1,6 @@
 # Repository Checks & Private-Terms Guard
 
-Klaxon is a public repository (`AGENTS.md` rule 4): no personal names, hostnames, private domains, LAN/VPN addresses, local user paths, or deployment-specific identifiers belong in tracked files or commit messages.
+Klaxon is a public repository (see "Public repository" in `AGENTS.md`): no personal names, hostnames, private domains, LAN/VPN addresses, local user paths, or deployment-specific identifiers belong in tracked files or commit messages.
 
 ## Local Git Hooks
 

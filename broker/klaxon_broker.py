@@ -75,6 +75,9 @@ def _read_secret(path_str: str | None) -> str | None:
     return p.read_text().strip() if p.exists() else None
 
 
+LEGACY_ESCALATION_PRIORITY = 4  # the only default before schema 3; still the default with calls on
+
+
 class Cfg:
     def __init__(self) -> None:
         c = _read_yaml(CONFIG_DIR / "broker.yml")
@@ -177,13 +180,18 @@ class Cfg:
         self.redelivery_spacing_s: int = max(0, int(rd.get("min_spacing_seconds", 60)))
         # Tier-5 escalation: an unacknowledged tier 5 is re-published to the phone
         # once, marked UNACKNOWLEDGED, as soon as the call leg fails or after
-        # `after_minutes`. Defaults to ntfy priority 4 so deployments that mute
-        # priority 5 in favor of the phone call still receive an audible fallback
-        # push if the call fails or goes unanswered; set priority: 5 if preferred.
+        # `after_minutes`. With phone calls off it defaults to ntfy priority 5, as
+        # loud as the first push. With calls on it defaults to 4, so a phone that
+        # mutes priority 5 in favor of the call still gets an audible fallback.
+        # An install that predates this default keeps 4 (_apply_saved_defaults).
         esc = c.get("escalation") or {}
         self.escalation_enabled: bool = bool(esc.get("enabled", True))
         self.escalation_after_min: int = max(1, int(esc.get("after_minutes", 3)))
-        self.escalation_priority: int = min(5, max(1, int(esc.get("priority", 4))))
+        priority = esc.get("priority")
+        self.escalation_priority_set: bool = priority is not None
+        if priority is None:
+            priority = LEGACY_ESCALATION_PRIORITY if self.call_enabled else 5
+        self.escalation_priority: int = min(5, max(1, int(priority)))
         # The escalation leg has its own retry budget and deadline, independent
         # of ordinary re-delivery: a transient ntfy outage delays the fallback,
         # it does not cancel it, and lower-tier retries cannot use it up.
@@ -229,12 +237,14 @@ def _tx():
     return ob.transaction(_connect)
 
 
-SCHEMA_VERSION = 2  # 2 = deliveries outbox + per-source request_id
+SCHEMA_VERSION = 3  # 2 = deliveries outbox + per-source request_id; 3 = saved escalation priority
 
 
 def init_db() -> None:
     cfg.db_path.parent.mkdir(parents=True, exist_ok=True)
     with _db() as conn:
+        existing = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='alerts'").fetchone() is not None
         conn.execute(
             """CREATE TABLE IF NOT EXISTS alerts (
                 id TEXT PRIMARY KEY,
@@ -277,10 +287,33 @@ def init_db() -> None:
                      "renderer_id TEXT PRIMARY KEY, source TEXT, received_at REAL NOT NULL, version INTEGER)")
         conn.execute("CREATE TABLE IF NOT EXISTS broker_state (key TEXT PRIMARY KEY, value REAL)")
         version = conn.execute("PRAGMA user_version").fetchone()[0]
-    if version < SCHEMA_VERSION:
+    if version < 2:
         _backfill_legacy_legs()
+    if version < SCHEMA_VERSION:
         with _db() as conn:
+            if existing:
+                conn.execute("INSERT OR IGNORE INTO broker_state(key, value) VALUES('escalation_priority', ?)",
+                             (LEGACY_ESCALATION_PRIORITY,))
             conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+
+
+def _apply_saved_defaults(config: Cfg) -> None:
+    """Keep the follow-up priority an install had before the default changed.
+
+    init_db saves it once, for a database that already existed. It lives in the
+    database because the service may not be able to write its config directory
+    and setup rewrites broker.yml. An explicit escalation.priority always wins.
+    """
+    if config.escalation_priority_set:
+        return
+    with _db() as conn:
+        saved = conn.execute("SELECT value FROM broker_state WHERE key='escalation_priority'").fetchone()
+    if saved is None:
+        return
+    config.escalation_priority = int(saved["value"])
+    if not config.call_enabled:
+        log.info("tier-5 follow-up push stays at priority %d, as before the upgrade;"
+                 " set escalation.priority in broker.yml to change it", config.escalation_priority)
 
 
 def _backfill_legacy_legs() -> None:
@@ -1847,3 +1880,4 @@ def health() -> dict[str, Any]:
             **extra}
 
 init_db()
+_apply_saved_defaults(cfg)
